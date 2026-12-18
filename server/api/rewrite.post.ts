@@ -1,5 +1,25 @@
 const modelUrl = 'https://open.bigmodel.cn/api/paas/v4/chat/completions'
 
+type TokenUsage = {
+  prompt_tokens?: number
+  completion_tokens?: number
+  total_tokens?: number
+}
+
+function usageFromSseLine(line: string) {
+  const trimmed = line.trim()
+  if (!trimmed.startsWith('data:')) return
+  const data = trimmed.slice('data:'.length).trim()
+  if (!data || data === '[DONE]') return
+
+  try {
+    const payload = JSON.parse(data) as { usage?: TokenUsage | null }
+    return payload.usage ?? undefined
+  } catch {
+    return
+  }
+}
+
 function contentFromSseLine(line: string) {
   const trimmed = line.trim()
   if (!trimmed.startsWith('data:')) return ''
@@ -36,6 +56,16 @@ export default defineEventHandler(async (event) => {
     })
   }
 
+  const startedAt = Date.now()
+  let usage: TokenUsage | undefined
+  const logRewriteEnd = () => {
+    const ms = Date.now() - startedAt
+    const prompt = usage?.prompt_tokens ?? '未返回'
+    const completion = usage?.completion_tokens ?? '未返回'
+    const total = usage?.total_tokens ?? '未返回'
+    console.log(`改写结束 耗时${ms}ms 输入${prompt} 输出${completion} 合计${total}`)
+  }
+
   const upstreamAbort = new AbortController()
   console.log("upstreamAbort: "+upstreamAbort);
   event.node.res.on('close', () => {
@@ -64,7 +94,11 @@ export default defineEventHandler(async (event) => {
       signal: upstreamAbort.signal,
     })
   } catch (error) {
-    if (upstreamAbort.signal.aborted) return
+    if (upstreamAbort.signal.aborted) {
+      logRewriteEnd()
+      return
+    }
+    logRewriteEnd()
     throw createError({
       statusCode: 502,
       statusMessage: 'Bad Gateway',
@@ -74,6 +108,7 @@ export default defineEventHandler(async (event) => {
   }
 
   if (!upstream.ok || !upstream.body) {
+    logRewriteEnd()
     throw createError({
       statusCode: 502,
       statusMessage: 'Bad Gateway',
@@ -98,6 +133,8 @@ export default defineEventHandler(async (event) => {
         pending = lines.pop() ?? ''
         console.log(".pop后的pending: "+pending);
         for (const line of lines) {
+          const nextUsage = usageFromSseLine(line)
+          if (nextUsage) usage = nextUsage
           const piece = contentFromSseLine(line)
           if (piece) await stream.push(piece)
         }
@@ -105,6 +142,7 @@ export default defineEventHandler(async (event) => {
     } catch (error) {
       if (!upstreamAbort.signal.aborted) throw error
     } finally {
+      logRewriteEnd()
       await stream.close()
     }
   }
