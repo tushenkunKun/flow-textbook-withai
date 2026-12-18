@@ -36,24 +36,42 @@ export default defineEventHandler(async (event) => {
     })
   }
 
-  const upstream = await fetch(modelUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${glmApiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: 'glm-5.3-flash',
-      messages: [
-        {
-          role: 'user',
-          content: `请改写下面这段文字，只输出改写后的正文。\n${text}`,
-        },
-      ],
-      stream: true,
-      max_tokens: 512,
-    }),
+  const upstreamAbort = new AbortController()
+  console.log("upstreamAbort: "+upstreamAbort);
+  event.node.res.on('close', () => {
+    if (!event.node.res.writableFinished) upstreamAbort.abort()
   })
+
+  let upstream: Response
+  try {
+    upstream = await fetch(modelUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${glmApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'glm-5.3-flash',
+        messages: [
+          {
+            role: 'user',
+            content: `请改写下面这段文字，只输出改写后的正文。\n${text}`,
+          },
+        ],
+        stream: true,
+        max_tokens: 512,
+      }),
+      signal: upstreamAbort.signal,
+    })
+  } catch (error) {
+    if (upstreamAbort.signal.aborted) return
+    throw createError({
+      statusCode: 502,
+      statusMessage: 'Bad Gateway',
+      message: '模型请求失败',
+      cause: error,
+    })
+  }
 
   if (!upstream.ok || !upstream.body) {
     throw createError({
@@ -84,6 +102,8 @@ export default defineEventHandler(async (event) => {
           if (piece) await stream.push(piece)
         }
       }
+    } catch (error) {
+      if (!upstreamAbort.signal.aborted) throw error
     } finally {
       await stream.close()
     }
