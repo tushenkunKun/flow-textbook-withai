@@ -25,6 +25,19 @@ type Selection = {
 
 const selection = ref<Selection | null>(null)
 const editor = shallowRef<Editor>()
+const preview = ref('')
+const rewriting = ref(false)
+let rewriteAbort: AbortController | undefined
+
+function textFromSseEvent(event: string) {
+  let text = ''
+  for (const line of event.split('\n')) {
+    if (!line.startsWith('data:')) continue
+    const value = line.slice('data:'.length)
+    text += value.startsWith(' ') ? value.slice(1) : value
+  }
+  return text
+}
 
 const ParagraphWithId = Paragraph.extend({
   addAttributes() {
@@ -60,6 +73,53 @@ function readSelection(current: Editor) {
   selection.value = { blockId: fromId, text, from, to }
 }
 
+async function rewriteSelection() {
+  const current = selection.value
+  const currentEditor = editor.value
+  if (!current || !currentEditor || rewriting.value) return
+
+  const target = { ...current }
+  preview.value = ''
+  rewriting.value = true
+  currentEditor.setEditable(false)
+  rewriteAbort = new AbortController()
+
+  try {
+    const response = await fetch('/api/rewrite', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: target.text }),
+      signal: rewriteAbort.signal,
+    })
+    if (!response.ok || !response.body) {
+      preview.value = ''
+      return
+    }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let pending = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      pending += decoder.decode(value, { stream: true })
+      const events = pending.split('\n\n')
+      pending = events.pop() ?? ''
+      for (const event of events) preview.value += textFromSseEvent(event)
+    }
+  } catch {
+    preview.value = ''
+  } finally {
+    rewriting.value = false
+    currentEditor.setEditable(true)
+    rewriteAbort = undefined
+  }
+}
+
+function cancelRewrite() {
+  rewriteAbort?.abort()
+}
+
 onMounted(() => {
   editor.value = new Editor({
     content: html.value,
@@ -72,6 +132,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  rewriteAbort?.abort()
   editor.value?.destroy()
 })
 </script>
@@ -81,19 +142,42 @@ onBeforeUnmount(() => {
     <ClientOnly>
       <EditorContent v-if="editor" :editor="editor" />
     </ClientOnly>
-    <dl v-if="selection">
-      <div>blockId：{{ selection.blockId }}</div>
-      <div>选中：{{ selection.text }}</div>
-      <div>范围：{{ selection.from }}-{{ selection.to }}</div>
-    </dl>
+    <aside>
+      <dl v-if="selection">
+        <div>blockId：{{ selection.blockId }}</div>
+        <div>选中：{{ selection.text }}</div>
+        <div>范围：{{ selection.from }}-{{ selection.to }}</div>
+      </dl>
+      <button type="button" :disabled="rewriting || !selection" @click="rewriteSelection">改写</button>
+      <button v-if="rewriting" type="button" @click="cancelRewrite">取消</button>
+      <p v-if="rewriting || preview">预览：{{ preview }}</p>
+    </aside>
   </main>
 </template>
 
 <style scoped>
+main {
+  display: flex;
+  gap: 1rem;
+  align-items: flex-start;
+  color: #222;
+  background: #fff;
+}
+
+aside {
+  width: 18rem;
+}
+
+aside p {
+  white-space: pre-wrap;
+}
+
 :deep(.ProseMirror) {
   min-height: 12rem;
   padding: 0.75rem;
   border: 1px solid #ccc;
+  color: #222;
+  background: #fff;
 }
 
 :deep(.ProseMirror:focus) {
