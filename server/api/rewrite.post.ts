@@ -1,3 +1,21 @@
+const modelUrl = 'https://open.bigmodel.cn/api/paas/v4/chat/completions'
+
+function contentFromSseLine(line: string) {
+  const trimmed = line.trim()
+  if (!trimmed.startsWith('data:')) return ''
+  const data = trimmed.slice('data:'.length).trim()
+  if (!data || data === '[DONE]') return ''
+
+  try {
+    const payload = JSON.parse(data) as {
+      choices?: Array<{ delta?: { content?: string } }>
+    }
+    return payload.choices?.[0]?.delta?.content ?? ''
+  } catch {
+    return ''
+  }
+}
+
 export default defineEventHandler(async (event) => {
   const body = await readBody<{ text?: unknown }>(event)
   const text = typeof body?.text === 'string' ? body.text : ''
@@ -18,5 +36,59 @@ export default defineEventHandler(async (event) => {
     })
   }
 
-  return { received: text.length }
+  const upstream = await fetch(modelUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${glmApiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: 'glm-5.3-flash',
+      messages: [
+        {
+          role: 'user',
+          content: `请改写下面这段文字，只输出改写后的正文。\n${text}`,
+        },
+      ],
+      stream: true,
+      max_tokens: 512,
+    }),
+  })
+
+  if (!upstream.ok || !upstream.body) {
+    throw createError({
+      statusCode: 502,
+      statusMessage: 'Bad Gateway',
+      message: '模型请求失败',
+    })
+  }
+
+  const stream = createEventStream(event, { autoclose: false })
+  const reader = upstream.body.getReader()
+  const decoder = new TextDecoder()
+
+  const forward = async () => {
+    let pending = ''
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        pending += decoder.decode(value, { stream: true })
+        console.log("pending: "+pending);
+        const lines = pending.split('\n')
+        console.log("lines: "+lines);
+        pending = lines.pop() ?? ''
+        console.log(".pop后的pending: "+pending);
+        for (const line of lines) {
+          const piece = contentFromSseLine(line)
+          if (piece) await stream.push(piece)
+        }
+      }
+    } finally {
+      await stream.close()
+    }
+  }
+
+  void forward()
+  return stream.send()
 })
