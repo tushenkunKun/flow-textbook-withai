@@ -27,6 +27,7 @@ const selection = ref<Selection | null>(null)
 const editor = shallowRef<Editor>()
 const preview = ref('')
 const rewriting = ref(false)
+const rewriteTarget = ref<Selection | null>(null)
 let rewriteAbort: AbortController | undefined
 
 function textFromSseEvent(event: string) {
@@ -79,6 +80,7 @@ async function rewriteSelection() {
   if (!current || !currentEditor || rewriting.value) return
 
   const target = { ...current }
+  rewriteTarget.value = target
   preview.value = ''
   rewriting.value = true
   currentEditor.setEditable(false)
@@ -107,17 +109,39 @@ async function rewriteSelection() {
       pending = events.pop() ?? ''
       for (const event of events) preview.value += textFromSseEvent(event)
     }
+    if (pending) preview.value += textFromSseEvent(pending)
   } catch {
     preview.value = ''
   } finally {
     rewriting.value = false
-    currentEditor.setEditable(true)
     rewriteAbort = undefined
+    if (!preview.value) {
+      rewriteTarget.value = null
+      currentEditor.setEditable(true)
+    }
   }
 }
 
+function confirmRewrite() {
+  const target = rewriteTarget.value
+  const currentEditor = editor.value
+  if (!target || !currentEditor || rewriting.value || !preview.value) return
+  currentEditor.view.dispatch(
+    currentEditor.state.tr.insertText(preview.value, target.from, target.to),
+  )
+  preview.value = ''
+  rewriteTarget.value = null
+  currentEditor.setEditable(true)
+}
+
 function cancelRewrite() {
-  rewriteAbort?.abort()
+  if (rewriting.value) {
+    rewriteAbort?.abort()
+    return
+  }
+  preview.value = ''
+  rewriteTarget.value = null
+  editor.value?.setEditable(true)
 }
 
 onMounted(() => {
@@ -148,8 +172,9 @@ onBeforeUnmount(() => {
         <div>选中：{{ selection.text }}</div>
         <div>范围：{{ selection.from }}-{{ selection.to }}</div>
       </dl>
-      <button type="button" :disabled="rewriting || !selection" @click="rewriteSelection">改写</button>
-      <button v-if="rewriting" type="button" @click="cancelRewrite">取消</button>
+      <button type="button" :disabled="rewriting || !selection || !!preview" @click="rewriteSelection">改写</button>
+      <button v-if="!rewriting && preview" type="button" @click="confirmRewrite">确认</button>
+      <button v-if="rewriting || preview" type="button" @click="cancelRewrite">取消</button>
       <p v-if="rewriting || preview">预览：{{ preview }}</p>
     </aside>
   </main>
