@@ -1,3 +1,9 @@
-import chapter from '../data/chapter.json'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
-export default defineEventHandler(() => chapter)
+const chapterPath = join(process.cwd(), 'server/data/chapter.json')
+
+export default defineEventHandler(async () => {
+  const raw = await readFile(chapterPath, 'utf8')
+  return JSON.parse(raw)
+})
