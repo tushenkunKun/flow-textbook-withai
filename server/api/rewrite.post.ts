@@ -28,9 +28,25 @@ function contentFromSseLine(line: string) {
 
   try {
     const payload = JSON.parse(data) as {
-      choices?: Array<{ delta?: { content?: string } }>
+      choices?: Array<{ delta?: { content?: string; reasoning_content?: string } }>
     }
     return payload.choices?.[0]?.delta?.content ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function reasoningFromSseLine(line: string) {
+  const trimmed = line.trim()
+  if (!trimmed.startsWith('data:')) return ''
+  const data = trimmed.slice('data:'.length).trim()
+  if (!data || data === '[DONE]') return ''
+
+  try {
+    const payload = JSON.parse(data) as {
+      choices?: Array<{ delta?: { reasoning_content?: string } }>
+    }
+    return payload.choices?.[0]?.delta?.reasoning_content ?? ''
   } catch {
     return ''
   }
@@ -135,6 +151,8 @@ export default defineEventHandler(async (event) => {
         for (const line of lines) {
           const nextUsage = usageFromSseLine(line)
           if (nextUsage) usage = nextUsage
+          const reasoning = reasoningFromSseLine(line)
+          if (reasoning) await stream.push({ event: 'reasoning', data: reasoning })
           const piece = contentFromSseLine(line)
           if (piece) await stream.push(piece)
         }
